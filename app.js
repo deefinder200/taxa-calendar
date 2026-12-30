@@ -1,593 +1,520 @@
 // ============================================
-// OBSERVATION CALENDAR APPLICATION
+// OBSERVATION CALENDAR
 // ============================================
 
-const APP = {};
+const API = 'https://api.inaturalist.org/v2';
+const PER_PAGE = 200; // The most iNaturalist returns per request
+const STORAGE_KEY = 'taxa-calendar';
+const DEFAULT_TAXA = { id: 48460, label: 'Life' }; // Every living thing
 
-// Raw observation data in yyyy-mm-dd hh:mm:ss format
-APP.rawData = [];
-APP.username = ''; // Default iNaturalist Username
-APP.taxaId = ''; // Default Taxa
-APP.currentYear = 2026;
-APP.minYear = 2026;
-APP.maxYear = 2026;
-APP.taxaDebounceTimer = null; // Timer for debouncing taxa autocomplete requests
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-// Fetch observations from iNaturalist API
-APP.fetchObservations = async () => {
+// The smallest count for each color, used by the calendar, the ring and both legends.
+// The colors are .level-0 to .level-5 in style.css.
+const LEVELS = [
+    { from: 0, label: '0' },
+    { from: 1, label: '1-4' },
+    { from: 5, label: '5-9' },
+    { from: 10, label: '10-19' },
+    { from: 20, label: '20-29' },
+    { from: 30, label: '30+' }
+];
+
+const state = {
+    settings: null, // { username, taxa: { id, label } } behind the calendar on screen
+    taxa: null,     // The taxa picked in the form: { id, label }
+    days: new Map(), // 'yyyy-mm-dd' -> { total, noTime, hours: [24 counts] }
+    year: new Date().getFullYear(),
+    firstYear: null,
+    lastYear: null
+};
+
+const $ = id => document.getElementById(id);
+const plural = count => `${count.toLocaleString('en-US')} observation${count === 1 ? '' : 's'}`;
+const levelClass = count => `level-${LEVELS.findLastIndex(level => count >= level.from)}`;
+
+function element(tag, className, text = '') {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    return node;
+}
+
+// ============================================
+// SAVED SETTINGS
+// ============================================
+
+function readSettings() {
     try {
-        APP.showLoadingModal();
-
-        const username = APP.username;
-        const taxaId = APP.taxaId;
-
-        // Build API parameters as specified in README
-        const params = [
-            `user_id=${username}`,
-            `taxon_id=${taxaId}`,
-            "order=desc",
-            "order_by=created_at",
-            "fields=observed_on_details",
-            "user_after=1y",
-            "user_before=2027-01-01",
-            "per_page=200"
-        ];
-
-        let allObservations = [];
-        let page = 1;
-        let hasMorePages = true;
-
-        // Fetch all pages of observations
-        while (hasMorePages) {
-            const url = `https://api.inaturalist.org/v2/observations?${params.join('&')}&page=${page}`;
-
-            const response = await fetch(url);
-            if (!response.ok) {
-                throw new Error(`API request failed with status ${response.status}`);
-            }
-
-            const data = await response.json();
-            const observations = data.results || [];
-
-            if (observations.length === 0) {
-                hasMorePages = false;
-            } else {
-                allObservations = allObservations.concat(observations);
-                page++;
-            }
-        }
-
-        // Convert API observations to our format: "yyyy-mm-dd hh:mm:ss"
-        APP.rawData = allObservations.map(obs => {
-            const { observed_on_details } = obs;
-
-            if (!observed_on_details) return null;
-
-            const year = observed_on_details.year;
-            const month = String(observed_on_details.month).padStart(2, '0');
-            const day = String(observed_on_details.day).padStart(2, '0');
-            const hour = String(observed_on_details.hour || 0).padStart(2, '0');
-
-            return `${year}-${month}-${day} ${hour}:00:00`;
-        }).filter(entry => entry !== null);
-
-        APP.hideLoadingModal();
-        APP.processData();
-        APP.initYearRange();
-        APP.renderCalendar();
-        APP.setupEventListeners();
-
-    } catch (error) {
-        APP.hideLoadingModal();
-        console.error('Error fetching observations:', error);
-        // Show error message to user
-        const container = document.querySelector('.app-container');
-        container.innerHTML = '<div style="padding: 20px; text-align: center; color: red;">Error loading data. Please try again later.</div>';
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+        return saved?.username && saved?.taxa?.id ? saved : null;
+    } catch {
+        return null;
     }
-};
+}
 
-// Fetch taxa from iNaturalist API autocomplete
-APP.fetchTaxaAutocomplete = async (query) => {
-    if (!query || query.length < 2) {
-        APP.hideTaxaAutocomplete();
-        return;
-    }
-
+function saveSettings(settings) {
     try {
-        const url = `https://api.inaturalist.org/v2/taxa/autocomplete?q=${encodeURIComponent(query)}&fields=id,name,english_common_name`;
-        const response = await fetch(url);
-        if (!response.ok) throw new Error('Taxa fetch failed');
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+        // Storage can be turned off. The calendar still works, it just asks again next time.
+    }
+}
 
-        const data = await response.json();
-        const results = data.results || [];
+// ============================================
+// INATURALIST
+// ============================================
 
-        APP.displayTaxaAutocomplete(results);
+async function request(route, params, tries = 3) {
+    const response = await fetch(`${API}${route}?${new URLSearchParams(params)}`);
+    if ((response.status === 429 || response.status >= 500) && tries > 1) { // iNaturalist is busy
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        return request(route, params, tries - 1);
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.errors?.[0]?.message || `Status ${response.status}`);
+    return data.results;
+}
+
+async function fetchObservations({ username, taxa }, onProgress) {
+    const params = {
+        user_id: username,
+        taxon_id: taxa.id,
+        order: 'desc',
+        order_by: 'id',
+        per_page: PER_PAGE,
+        fields: 'id,observed_on_details,time_observed_at'
+    };
+    const observations = [];
+    let page;
+    do {
+        page = await request('/observations', params);
+        observations.push(...page);
+        onProgress(observations.length);
+        params.id_below = page.at(-1)?.id; // Continue below the last one. Page numbers stop at 10,000.
+    } while (page.length === PER_PAGE);
+    return observations;
+}
+
+async function fetchTaxa(query) {
+    const results = await request('/taxa/autocomplete', { q: query, locale: 'en', fields: 'id,name,preferred_common_name' });
+    return results.map(toTaxa);
+}
+
+function toTaxa({ id, name, preferred_common_name: common }) {
+    const hasCommonName = common && common.toLowerCase() !== name.toLowerCase();
+    return { id, label: hasCommonName ? `${common} (${name})` : name };
+}
+
+// Find a taxa by its number or its name. An exact name wins, otherwise iNaturalist's best match.
+async function findTaxa(text) {
+    if (/^\d+$/.test(text)) {
+        const results = await request(`/taxa/${text}`, { locale: 'en', fields: 'id,name,preferred_common_name' });
+        return results.map(toTaxa)[0];
+    }
+    const results = await fetchTaxa(text);
+    const names = ({ label }) => label.toLowerCase().split(/ \(|\)/);
+    return results.find(taxa => names(taxa).includes(text.toLowerCase())) ?? results[0];
+}
+
+// Count the observations for each day and hour
+function groupByDay(observations) {
+    const days = new Map();
+    observations.forEach(({ observed_on_details: observed, time_observed_at: time }) => {
+        if (!observed) return;
+        if (!days.has(observed.date)) days.set(observed.date, { total: 0, noTime: 0, hours: Array(24).fill(0) });
+        const day = days.get(observed.date);
+        day.total++;
+        if (time) day.hours[observed.hour]++;
+        else day.noTime++;
+    });
+    return days;
+}
+
+// ============================================
+// LOADING A CALENDAR
+// ============================================
+
+// Show the calendar from the address (#username=...&taxa=...&year=...). The saved settings fill in what it leaves out.
+async function openCalendar() {
+    const link = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+    const saved = readSettings();
+    const username = link.username?.trim() || saved?.username || '';
+
+    state.taxa = saved?.taxa ?? DEFAULT_TAXA;
+    if (link.taxa?.trim()) {
+        try {
+            state.taxa = await findTaxa(link.taxa.trim());
+            if (!state.taxa) showMessage(`No taxa found for "${link.taxa}".`);
+        } catch (error) {
+            console.error(error);
+            state.taxa = null;
+            showMessage(`The taxa "${link.taxa}" didn't load. Please search for it instead.`);
+        }
+    }
+    $('username').value = username;
+    $('taxa').value = state.taxa?.label ?? link.taxa;
+
+    if (!username) openWelcome();
+    else if (state.taxa) load({ username, taxa: state.taxa }, { year: Number(link.year), isLink: Boolean(link.username || link.taxa) });
+}
+
+// The address of the calendar on screen
+function createHash() {
+    return `#${new URLSearchParams({ username: state.settings.username, taxa: state.settings.taxa.id, year: state.year })}`;
+}
+
+// If the page was opened with options in its address, keep them up to date
+function updateAddress() {
+    if (location.hash && state.settings) history.replaceState(null, '', createHash());
+}
+
+// Someone else's link (isLink) doesn't replace the saved settings
+async function load(settings, { year, isLink = false } = {}) {
+    showMessage('');
+    const showProgress = count => $('loadingCount').textContent = count ? `${plural(count)} so far` : '';
+    showProgress(0);
+    $('loading').showModal();
+    try {
+        const days = groupByDay(await fetchObservations(settings, showProgress));
+        if (!days.size) throw new Error('No observations');
+        const years = [...days.keys()].map(date => Number(date.slice(0, 4)));
+        Object.assign(state, { settings, days, firstYear: Math.min(...years), lastYear: Math.max(...years) });
+        if (!isLink) saveSettings(settings);
+        $('welcome').close();
+        showYear(Math.min(Math.max(year || state.lastYear, state.firstYear), state.lastYear));
     } catch (error) {
-        console.error('Error fetching taxa:', error);
+        showMessage(explain(error, settings));
+    } finally {
+        $('loading').close();
     }
-};
+}
 
-// Display taxa autocomplete results
-APP.displayTaxaAutocomplete = (results) => {
-    const container = document.getElementById('taxaAutocomplete');
-    container.innerHTML = '';
+function explain(error, { username, taxa }) {
+    if (error.message === 'No observations') return `${username} has no observations of ${taxa.label} yet.`;
+    if (error.message.startsWith('Unknown user_id')) return `iNaturalist doesn't know the username "${username}".`;
+    console.error(error);
+    return "The observations didn't load. Please try again in a minute.";
+}
 
-    if (results.length === 0) {
-        APP.hideTaxaAutocomplete();
-        return;
+// ============================================
+// SETTINGS FORM
+// ============================================
+
+function setUpForm() {
+    $('settings').addEventListener('submit', event => {
+        event.preventDefault();
+        submitForm();
+    });
+    $('username').addEventListener('change', () => {
+        if (!$('welcome').open) submitForm();
+    });
+    setUpTaxaSearch();
+}
+
+function submitForm() {
+    const username = $('username').value.trim();
+    if (!username) return showMessage('Please enter an iNaturalist username.');
+    if (!state.taxa) return showMessage('Please choose a taxa from the list.');
+    const isShown = username === state.settings?.username && state.taxa.id === state.settings.taxa.id;
+    if (isShown) return showMessage('');
+    if (!$('loading').open) load({ username, taxa: state.taxa }).then(updateAddress);
+}
+
+function showMessage(text) {
+    $('message').textContent = text;
+}
+
+// The first visit asks for the settings in a dialog, later visits have them in the header
+function openWelcome() {
+    $('welcome').append($('settings'));
+    $('welcome').showModal();
+}
+
+function setUpTaxaSearch() {
+    const input = $('taxa');
+    const list = $('taxaOptions');
+    let timer;
+    let options = [];
+    let active = -1;
+
+    const close = () => {
+        clearTimeout(timer);
+        list.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+    };
+
+    const highlight = index => {
+        active = index;
+        [...list.children].forEach((item, i) => item.setAttribute('aria-selected', i === index));
+        if (index < 0) return;
+        list.children[index].scrollIntoView({ block: 'nearest' });
+        input.setAttribute('aria-activedescendant', list.children[index].id);
+    };
+
+    const choose = taxa => {
+        state.taxa = taxa;
+        input.value = taxa.label;
+        close();
+        showMessage('');
+        if (!$('welcome').open) submitForm();
+    };
+
+    const search = async () => {
+        const query = input.value.trim();
+        try {
+            const found = query ? await fetchTaxa(query) : [];
+            if (query !== input.value.trim() || document.activeElement !== input) return; // They typed on or left
+            options = found;
+        } catch (error) {
+            console.error(error);
+            return showMessage("The taxa search didn't work. Please try again.");
+        }
+        list.replaceChildren(...options.map((taxa, i) => {
+            const item = element('li', '', taxa.label);
+            item.id = `taxa-${i}`;
+            item.setAttribute('role', 'option');
+            item.addEventListener('mousedown', event => event.preventDefault()); // Keep the focus in the textbox
+            item.addEventListener('click', () => choose(taxa));
+            return item;
+        }));
+        highlight(-1);
+        list.hidden = !options.length;
+        input.setAttribute('aria-expanded', String(!list.hidden));
+        showMessage(query && !options.length ? `No taxa found for "${query}".` : '');
+    };
+
+    input.addEventListener('focus', () => input.select());
+    input.addEventListener('input', () => {
+        close();
+        state.taxa = null;
+        timer = setTimeout(search, 500);
+    });
+    input.addEventListener('keydown', event => {
+        if (list.hidden) return;
+        const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+        if (step) highlight((active + step + options.length) % options.length);
+        else if (event.key === 'Enter') choose(options[Math.max(active, 0)]);
+        else if (event.key === 'Escape') close();
+        else return;
+        event.preventDefault();
+    });
+    input.addEventListener('blur', () => {
+        close();
+        if (state.taxa || !state.settings) return;
+        state.taxa = state.settings.taxa; // Nothing picked, so go back to the taxa on screen
+        input.value = state.taxa.label;
+    });
+}
+
+// ============================================
+// CALENDAR VIEW
+// ============================================
+
+function showYear(year) {
+    state.year = year;
+    $('year').textContent = year;
+    $('previousYear').textContent = `‹ ${year - 1}`;
+    $('nextYear').textContent = `${year + 1} ›`;
+    $('previousYear').hidden = !(year > state.firstYear) || !state.days.size;
+    $('nextYear').hidden = !(year < state.lastYear) || !state.days.size;
+    $('calendar').replaceChildren(...MONTHS.map((_, month) => createMonth(year, month)));
+    $('linkText').hidden = !state.settings;
+    if (!state.settings) return;
+    $('link').href = createHash();
+    $('link').textContent = createHash();
+}
+
+function changeYear(step) {
+    showYear(state.year + step);
+    updateAddress();
+}
+
+function createMonth(year, month) {
+    const section = element('section', 'month');
+    const grid = element('div', 'dates');
+    const firstWeekday = new Date(year, month, 1).getDay();
+    const lastDate = new Date(year, month + 1, 0).getDate();
+    const cells = Math.ceil((firstWeekday + lastDate) / 7) * 7;
+
+    grid.append(...WEEKDAYS.map(day => element('span', 'weekday', day)));
+    for (let i = 0; i < cells; i++) {
+        const date = i - firstWeekday + 1;
+        const isInMonth = date >= 1 && date <= lastDate;
+        grid.append(isInMonth
+            ? createDate(year, month, date)
+            : element('span', 'date other-month', new Date(year, month, date).getDate()));
     }
+    section.append(element('h2', '', MONTHS[month]), grid);
+    return section;
+}
 
-    results.forEach(taxa => {
-        const item = document.createElement('div');
-        item.className = 'taxa-item';
-        // Display as "english_common_name (name)" or just "name" if no common name
-        const displayText = taxa.english_common_name ? `${taxa.english_common_name} (${taxa.name})` : taxa.name;
-        item.textContent = displayText;
-        item.addEventListener('click', () => APP.selectTaxa(taxa));
-        container.appendChild(item);
+function createDate(year, month, date) {
+    const key = [year, String(month + 1).padStart(2, '0'), String(date).padStart(2, '0')].join('-');
+    const day = state.days.get(key);
+    if (!day) return element('span', 'date level-0', date);
+
+    const button = element('button', `date ${levelClass(day.total)}`, date);
+    button.type = 'button';
+    button.setAttribute('aria-label', `${MONTHS[month]} ${date}, ${plural(day.total)}`);
+    const show = () => {
+        const box = button.getBoundingClientRect();
+        showTooltip(plural(day.total), box.right, box.bottom);
+    };
+    button.addEventListener('mouseenter', show);
+    button.addEventListener('focus', () => button.matches(':focus-visible') && show());
+    button.addEventListener('mouseleave', hideTooltip);
+    button.addEventListener('blur', hideTooltip);
+    button.addEventListener('click', () => openDay(new Date(year, month, date), day));
+    return button;
+}
+
+// ============================================
+// DAY VIEW
+// ============================================
+
+const RING = { x: 242, y: 176, inner: 64, outer: 128, pull: 34 };
+
+const hourName = hour => `${hour % 12 || 12}${hour < 12 ? 'am' : 'pm'}`;
+
+// A point on the ring. Midnight is at the bottom and the hours go clockwise, so 6am is on the left.
+function ringPoint(hour, radius) {
+    const angle = Math.PI / 2 + hour * Math.PI / 12;
+    return [RING.x + radius * Math.cos(angle), RING.y + radius * Math.sin(angle)].map(n => Number(n.toFixed(2)));
+}
+
+function svg(tag, attributes, ...children) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
+    node.append(...children);
+    return node;
+}
+
+function openDay(date, day) {
+    hideTooltip();
+    $('dayTitle').textContent = date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    $('noTime').textContent = day.noTime ? `${day.noTime} without a time of day, so not on the circle` : '';
+    drawRing(day);
+    $('dayView').showModal();
+}
+
+function drawRing({ total, hours }) {
+    const { x, y, inner, outer } = RING;
+    const slices = hours.map(createSlice);
+    const counted = hours.flatMap((count, hour) => count ? `${hourName(hour)}: ${count}` : []);
+    $('ring').setAttribute('aria-label', `${plural(total)}. ${counted.join(', ')}`);
+    $('ring').replaceChildren(
+        // Shading along both edges of the ring
+        svg('defs', {}, svg('radialGradient', { id: 'shade', gradientUnits: 'userSpaceOnUse', cx: x, cy: y, r: outer },
+            ...[[inner / outer, 0.26], [0.62, 0], [0.84, 0], [1, 0.26]].map(([offset, opacity]) => svg('stop', { offset, 'stop-opacity': opacity })))),
+        ...[0, 6, 12, 18].map(createHourLabel),
+        svg('g', { class: 'slices' }, ...slices.map(slice => slice.drawing)),
+        svg('text', { class: 'total', x, y }, String(total)),
+        ...slices.map(slice => slice.target)
+    );
+}
+
+function createSlice(count, hour) {
+    const { inner, outer, pull } = RING;
+    const corners = [ringPoint(hour, inner), ringPoint(hour, outer), ringPoint(hour + 1, outer), ringPoint(hour + 1, inner)];
+    const d = `M${corners[0]}L${corners[1]}A${outer} ${outer} 0 0 1 ${corners[2]}L${corners[3]}A${inner} ${inner} 0 0 0 ${corners[0]}Z`;
+    const [textX, textY] = ringPoint(hour + 0.5, (inner + outer) / 2);
+    const [pullX, pullY] = ringPoint(hour + 0.5, pull);
+
+    const drawing = svg('g', { class: 'slice' }, svg('path', { d, class: levelClass(count) }), svg('path', { d, fill: 'url(#shade)' }));
+    if (count) drawing.append(svg('text', { x: textX, y: textY }, String(count)));
+    drawing.style.setProperty('--pull', `${pullX - RING.x}px, ${pullY - RING.y}px`);
+
+    // The slice slides away from the mouse, so a still copy on top does the listening
+    const target = svg('path', { d, class: 'target' });
+    const show = event => {
+        drawing.classList.add('is-pulled');
+        showTooltip(`${hourName(hour)}: ${count}`, event.clientX, event.clientY);
+    };
+    target.addEventListener('pointermove', show);
+    target.addEventListener('click', show); // For touch screens
+    target.addEventListener('pointerleave', () => {
+        drawing.classList.remove('is-pulled');
+        hideTooltip();
     });
+    return { drawing, target };
+}
 
-    container.classList.add('show');
-};
+// An hour outside the ring with a bent line to it, always at the start of the hour's slice
+function createHourLabel(hour) {
+    const [startX, startY] = ringPoint(hour, RING.outer);
+    const [bendX, bendY] = ringPoint(hour, RING.outer + 26);
+    const side = hour === 12 || hour === 18 ? 1 : -1;
+    const endX = bendX + side * 10;
+    return svg('g', { class: 'hour-label' },
+        svg('polyline', { points: `${startX},${startY} ${bendX},${bendY} ${endX},${bendY}` }),
+        svg('text', { x: endX + side * 8, y: bendY, 'text-anchor': side > 0 ? 'start' : 'end' }, hourName(hour)));
+}
 
-// Select a taxa from autocomplete
-APP.selectTaxa = (taxa) => {
-    // Display as "english_common_name (name)" or just "name" if no common name
-    const displayText = taxa.english_common_name ? `${taxa.english_common_name} (${taxa.name})` : taxa.name;
-    document.getElementById('taxaInput').value = displayText;
-    document.getElementById('taxaId').value = taxa.id;
-    APP.hideTaxaAutocomplete();
-    APP.loadObservations();
-};
-
-// Hide taxa autocomplete
-APP.hideTaxaAutocomplete = () => {
-    document.getElementById('taxaAutocomplete').classList.remove('show');
-};
-
-// Load observations with current settings
-APP.loadObservations = () => {
-    APP.username = document.getElementById('usernameInput').value || 'deefinder200';
-    APP.taxaId = document.getElementById('taxaId').value || '144351';
-    APP.fetchObservations();
-};
-
-// Show loading modal
-APP.showLoadingModal = () => {
-    const modal = document.getElementById('loadingModal');
-    modal.classList.add('show');
-};
-
-// Hide loading modal
-APP.hideLoadingModal = () => {
-    const modal = document.getElementById('loadingModal');
-    modal.classList.remove('show');
-};
-
-// Process raw data into structured format
-APP.processData = () => {
-    APP.dateToHourly = {}; // "YYYY-MM-DD" -> [0-23 hourly counts]
-    APP.monthToDaily = {}; // "YYYY-MM" -> total count
-
-    APP.rawData.forEach(entry => {
-        const [date, time] = entry.split(' ');
-        const hour = parseInt(time.split(':')[0]);
-
-        if (!APP.dateToHourly[date]) {
-            APP.dateToHourly[date] = new Array(24).fill(0);
-        }
-        APP.dateToHourly[date][hour]++;
-
-        const yearMonth = date.substring(0, 7);
-        if (!APP.monthToDaily[yearMonth]) {
-            APP.monthToDaily[yearMonth] = 0;
-        }
-        APP.monthToDaily[yearMonth]++;
+function setUpDayView() {
+    $('closeDay').addEventListener('click', () => $('dayView').close());
+    $('dayView').addEventListener('click', event => {
+        if (event.target === $('dayView')) $('dayView').close(); // Outside the content
     });
-};
+    $('dayView').addEventListener('close', hideTooltip);
+}
 
-// Calculate min and max years from data
-APP.calculateYearRange = () => {
-    const years = Object.keys(APP.dateToHourly)
-        .map(date => parseInt(date.split('-')[0]))
-        .sort((a, b) => a - b);
+// ============================================
+// TOOLTIP AND LEGENDS
+// ============================================
 
-    if (years.length === 0) {
-        APP.minYear = 2026;
-        APP.maxYear = 2026;
-    } else {
-        APP.minYear = years[0];
-        APP.maxYear = years[years.length - 1];
-    }
-};
+// Show the tooltip just below and to the right of a point, or on the other side near an edge
+function showTooltip(text, x, y) {
+    const tooltip = $('tooltip');
+    tooltip.textContent = text;
+    if (!tooltip.matches(':popover-open')) tooltip.showPopover();
+    const { offsetWidth: width, offsetHeight: height } = tooltip;
+    tooltip.style.left = `${x + 8 + width > innerWidth ? Math.max(4, x - width - 8) : x + 8}px`;
+    tooltip.style.top = `${y + 8 + height > innerHeight ? y - height - 40 : y + 8}px`;
+}
 
-// Get latest year from data
-APP.getLatestYear = () => {
-    APP.calculateYearRange();
-    return APP.maxYear;
-};
+function hideTooltip() {
+    if ($('tooltip').matches(':popover-open')) $('tooltip').hidePopover();
+}
 
-// Get intensity level (0-5) for a count
-APP.getIntensity = (count) => {
-    if (count === 0) return 0;
-    if (count <= 4) return 1;
-    if (count <= 9) return 2;
-    if (count <= 19) return 3;
-    if (count <= 29) return 4;
-    return 5;
-};
+function createLegend() {
+    return LEVELS.map(level => element('span', levelClass(level.from), level.label));
+}
 
-// Get intensity level for HOUR graph (6 levels including 5-9)
-APP.getHourIntensity = (count) => {
-    if (count === 0) return 0;
-    if (count <= 4) return 1;
-    if (count <= 9) return 2;   // 5-9 range
-    if (count <= 19) return 3;
-    if (count <= 29) return 4;
-    return 5;
-};
+// ============================================
+// INSTRUCTIONS TAB
+// ============================================
 
-// Get CSS class for intensity
-APP.getIntensityClass = (count) => `intensity-${APP.getIntensity(count)}`;
-
-// Get color for hour graph slice (uses different intensity levels)
-APP.getSliceColor = (count) => {
-    const colors = [
-        '#ffffff', // 0: white
-        '#e6f2f7', // 1-4: light
-        '#b3d9e8', // 5-9: light-medium
-        '#7db5d0', // 10-19: medium
-        '#4a8cb0', // 20-29: medium-dark
-        '#2d6a8f'  // 30+: dark
-    ];
-    return colors[APP.getHourIntensity(count)];
-};
-
-// Initialize year range and set current year
-APP.initYearRange = () => {
-    const latestYear = APP.getLatestYear();
-    APP.currentYear = latestYear;
-    APP.updateYearDisplay();
-};
-
-// Setup event listeners
-APP.setupEventListeners = () => {
-    const usernameInput = document.getElementById('usernameInput');
-    const taxaInput = document.getElementById('taxaInput');
-
-    document.getElementById('prevYearBtn').addEventListener('click', () => {
-        if (APP.currentYear > APP.minYear) {
-            APP.currentYear--;
-            APP.updateYearDisplay();
-            APP.renderCalendar();
-        }
+function setUpInstructions() {
+    const tab = $('instructions');
+    document.addEventListener('click', event => {
+        if (!tab.contains(event.target)) tab.open = false;
     });
-
-    document.getElementById('nextYearBtn').addEventListener('click', () => {
-        if (APP.currentYear < APP.maxYear) {
-            APP.currentYear++;
-            APP.updateYearDisplay();
-            APP.renderCalendar();
-        }
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') tab.open = false;
     });
+}
 
-    usernameInput.addEventListener('change', () => {
-        APP.loadObservations();
-    });
+// ============================================
+// START
+// ============================================
 
-    taxaInput.addEventListener('input', (e) => {
-        // Clear previous debounce timer
-        if (APP.taxaDebounceTimer) {
-            clearTimeout(APP.taxaDebounceTimer);
-        }
-        // Set new timer: wait 0.5 seconds before fetching
-        APP.taxaDebounceTimer = setTimeout(() => {
-            APP.fetchTaxaAutocomplete(e.target.value);
-        }, 500);
-    });
+function start() {
+    $('calendarLegend').append(...createLegend());
+    $('ringLegend').append(...createLegend());
+    $('previousYear').addEventListener('click', () => changeYear(-1));
+    $('nextYear').addEventListener('click', () => changeYear(1));
+    setUpForm();
+    setUpDayView();
+    setUpInstructions();
+    window.addEventListener('hashchange', () => location.reload());
+    $('loading').addEventListener('cancel', event => event.preventDefault());
+    $('welcome').addEventListener('close', () => $('header').prepend($('settings')));
 
-    taxaInput.addEventListener('blur', () => {
-        setTimeout(() => APP.hideTaxaAutocomplete(), 200);
-    });
+    showYear(state.year);
+    openCalendar();
+}
 
-    document.addEventListener('click', (e) => {
-        if (e.target !== taxaInput && !document.getElementById('taxaAutocomplete').contains(e.target)) {
-            APP.hideTaxaAutocomplete();
-        }
-    });
-
-    document.getElementById('closeModal').addEventListener('click', APP.closeDayView);
-
-    // Close modal when clicking on the overlay (outside the modal content)
-    document.getElementById('modalOverlay').addEventListener('click', APP.closeDayView);
-};
-
-// Update year display and nav labels
-APP.updateYearDisplay = () => {
-    document.getElementById('currentYear').textContent = APP.currentYear;
-    document.getElementById('prevYear').textContent = APP.currentYear - 1;
-    document.getElementById('nextYear').textContent = APP.currentYear + 1;
-
-    // Show/hide nav buttons based on year range
-    const prevBtn = document.getElementById('prevYearBtn');
-    const nextBtn = document.getElementById('nextYearBtn');
-
-    prevBtn.style.visibility = APP.currentYear > APP.minYear ? 'visible' : 'hidden';
-    nextBtn.style.visibility = APP.currentYear < APP.maxYear ? 'visible' : 'hidden';
-};
-
-// Render all 12 month cards
-APP.renderCalendar = () => {
-    const grid = document.getElementById('calendarGrid');
-    grid.innerHTML = '';
-
-    for (let month = 0; month < 12; month++) {
-        const card = APP.createMonthCard(APP.currentYear, month);
-        grid.appendChild(card);
-    }
-};
-
-// Create a single month card
-APP.createMonthCard = (year, month) => {
-    const card = document.createElement('div');
-    card.className = 'month-card';
-
-    const monthNames = [
-        'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
-        'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'
-    ];
-
-    // Month header
-    const header = document.createElement('div');
-    header.className = 'month-header';
-    header.textContent = monthNames[month];
-    card.appendChild(header);
-
-    // Weekday row
-    const weekdayRow = document.createElement('div');
-    weekdayRow.className = 'weekday-row';
-    ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].forEach(day => {
-        const cell = document.createElement('div');
-        cell.className = 'weekday';
-        cell.textContent = day;
-        weekdayRow.appendChild(cell);
-    });
-    card.appendChild(weekdayRow);
-
-    // Date grid
-    const grid = document.createElement('div');
-    grid.className = 'date-grid';
-
-    const firstDay = new Date(year, month, 1).getDay();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const daysInPrevMonth = new Date(year, month, 0).getDate();
-
-    // Previous month's filler days
-    for (let i = firstDay - 1; i >= 0; i--) {
-        const cell = document.createElement('div');
-        cell.className = 'date-cell other-month';
-        cell.textContent = daysInPrevMonth - i;
-        grid.appendChild(cell);
-    }
-
-    // Current month's days
-    for (let day = 1; day <= daysInMonth; day++) {
-        const dateStr = `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        const total = APP.dateToHourly[dateStr] ? APP.dateToHourly[dateStr].reduce((a, b) => a + b, 0) : 0;
-
-        const cell = document.createElement('div');
-        cell.className = `date-cell ${APP.getIntensityClass(total)}`;
-        cell.textContent = day;
-
-        if (total > 0) {
-            cell.addEventListener('mouseenter', (e) => APP.showTooltip(e, dateStr, total));
-            cell.addEventListener('mousemove', (e) => APP.updateTooltipPos(e));
-            cell.addEventListener('mouseleave', () => APP.hideTooltip());
-            cell.addEventListener('click', () => APP.openDayView(dateStr));
-        }
-
-        grid.appendChild(cell);
-    }
-
-    // Next month's filler days
-    const cellsCount = firstDay + daysInMonth;
-    const remainingCells = cellsCount % 7 === 0 ? 0 : 7 - (cellsCount % 7);
-    for (let i = 1; i <= remainingCells; i++) {
-        const cell = document.createElement('div');
-        cell.className = 'date-cell other-month';
-        cell.textContent = i;
-        grid.appendChild(cell);
-    }
-
-    card.appendChild(grid);
-    return card;
-};
-
-// Tooltip functions
-APP.showTooltip = (e, dateStr, total) => {
-    const tooltip = document.getElementById('tooltip');
-    const date = new Date(dateStr);
-    const monthName = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-
-    tooltip.innerHTML = `${monthName}<br>${total} observation${total !== 1 ? 's' : ''}`;
-    tooltip.classList.add('show');
-    APP.updateTooltipPos(e);
-};
-
-APP.updateTooltipPos = (e) => {
-    const tooltip = document.getElementById('tooltip');
-    let x = e.clientX + 10;
-    let y = e.clientY + 10;
-
-    const rect = tooltip.getBoundingClientRect();
-    if (x + rect.width > window.innerWidth) x = e.clientX - rect.width - 10;
-    if (y + rect.height > window.innerHeight) y = e.clientY - rect.height - 10;
-
-    tooltip.style.left = x + 'px';
-    tooltip.style.top = y + 'px';
-};
-
-APP.hideTooltip = () => {
-    document.getElementById('tooltip').classList.remove('show');
-};
-
-// Show tooltip for hour slice hover
-APP.showHourTooltip = (e, hour, count) => {
-    const tooltip = document.getElementById('tooltip');
-    const hourStr = hour === 0 ? '12am' : hour < 12 ? `${hour}am` : hour === 12 ? '12pm' : `${hour - 12}pm`;
-
-    tooltip.innerHTML = `${hourStr}<br>${count} observation${count !== 1 ? 's' : ''}`;
-    tooltip.classList.add('show');
-    APP.updateTooltipPos(e);
-};
-
-// Open day view modal
-APP.openDayView = (dateStr) => {
-    const modal = document.getElementById('dayViewModal');
-    const title = document.getElementById('dayViewTitle');
-    const date = new Date(dateStr);
-    const dateFormatted = date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-
-    title.textContent = dateFormatted;
-
-    APP.drawCircleChart(dateStr);
-    modal.classList.add('show');
-};
-
-APP.closeDayView = () => {
-    document.getElementById('dayViewModal').classList.remove('show');
-};
-
-// Draw circle chart for a specific day
-APP.drawCircleChart = (dateStr) => {
-    const svg = document.getElementById('circleChart');
-    svg.innerHTML = '';
-
-    const hourly = APP.dateToHourly[dateStr] || new Array(24).fill(0);
-    const totalCount = hourly.reduce((a, b) => a + b, 0);
-
-    document.getElementById('totalCount').textContent = totalCount;
-
-    const cx = 140, cy = 140;
-    const minRadius = 35, maxRadius = 110;
-    const maxValue = Math.max(...hourly, 1);
-
-    // Draw reference circles
-    [55, 82, 110].forEach(r => {
-        const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        circle.setAttribute('cx', cx);
-        circle.setAttribute('cy', cy);
-        circle.setAttribute('r', r);
-        circle.setAttribute('fill', 'none');
-        circle.setAttribute('stroke', '#f0f0f0');
-        circle.setAttribute('stroke-width', '1');
-        svg.appendChild(circle);
-    });
-
-    // Draw hour slices
-    hourly.forEach((count, hour) => {
-        // Start at bottom (180°) and go counter-clockwise
-        // Hour 0 (midnight) at 180° (bottom)
-        // Hour 6 (6am) at 90° (left)
-        // Hour 12 (noon) at 0° (top)
-        // Hour 18 (6pm) at 270° (right)
-
-        const angleStart = (180 + hour * 15) * Math.PI / 180;
-        const angleEnd = (180 + (hour + 1) * 15) * Math.PI / 180;
-        const angleMid = (angleStart + angleEnd) / 2;
-
-        const radius = minRadius + (count / maxValue) * (maxRadius - minRadius);
-
-        // Calculate slice path
-        const x1 = cx + minRadius * Math.cos(angleStart);
-        const y1 = cy + minRadius * Math.sin(angleStart);
-        const x2 = cx + radius * Math.cos(angleStart);
-        const y2 = cy + radius * Math.sin(angleStart);
-        const x3 = cx + radius * Math.cos(angleEnd);
-        const y3 = cy + radius * Math.sin(angleEnd);
-        const x4 = cx + minRadius * Math.cos(angleEnd);
-        const y4 = cy + minRadius * Math.sin(angleEnd);
-
-        const largeArc = (angleEnd - angleStart > Math.PI) ? 1 : 0;
-
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        const d = `M ${x1} ${y1} L ${x2} ${y2} A ${radius} ${radius} 0 ${largeArc} 1 ${x3} ${y3} L ${x4} ${y4} A ${minRadius} ${minRadius} 0 ${largeArc} 0 ${x1} ${y1} Z`;
-
-        path.setAttribute('d', d);
-        path.setAttribute('fill', APP.getSliceColor(count));
-        path.setAttribute('stroke', '#fff');
-        path.setAttribute('stroke-width', '0.5');
-        path.style.cursor = 'pointer';
-
-        // Add hover tooltip for hour slice
-        path.addEventListener('mouseenter', (e) => {
-            APP.showHourTooltip(e, hour, count);
-        });
-        path.addEventListener('mousemove', (e) => {
-            APP.updateTooltipPos(e);
-        });
-        path.addEventListener('mouseleave', () => {
-            APP.hideTooltip();
-        });
-
-        svg.appendChild(path);
-
-        // Add text label for observation count
-        if (count > 0) {
-            const textRadius = minRadius + (count / maxValue) * (maxRadius - minRadius) / 2;
-            const textX = cx + textRadius * Math.cos(angleMid);
-            const textY = cy + textRadius * Math.sin(angleMid);
-
-            const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-            text.setAttribute('x', textX);
-            text.setAttribute('y', textY);
-            text.setAttribute('text-anchor', 'middle');
-            text.setAttribute('dominant-baseline', 'middle');
-            text.setAttribute('font-size', '11');
-            text.setAttribute('font-weight', 'bold');
-            text.setAttribute('fill', '#000');
-            text.setAttribute('pointer-events', 'none');
-            text.textContent = count;
-
-            svg.appendChild(text);
-        }
-    });
-
-    // Update hour legend
-    APP.updateHourLegend();
-};
-
-APP.updateHourLegend = () => {
-    const legend = document.getElementById('hourLegend');
-    legend.innerHTML = `
-        <div class="hour-legend-item">
-            <div class="hour-swatch" style="background: #ffffff; border: 1px solid #ddd;"></div>
-            <span>0</span>
-        </div>
-        <div class="hour-legend-item">
-            <div class="hour-swatch" style="background: #e6f2f7;"></div>
-            <span>1-4</span>
-        </div>
-        <div class="hour-legend-item">
-            <div class="hour-swatch" style="background: #b3d9e8;"></div>
-            <span>5-9</span>
-        </div>
-        <div class="hour-legend-item">
-            <div class="hour-swatch" style="background: #7db5d0;"></div>
-            <span>10-19</span>
-        </div>
-        <div class="hour-legend-item">
-            <div class="hour-swatch" style="background: #4a8cb0;"></div>
-            <span>20-29</span>
-        </div>
-        <div class="hour-legend-item">
-            <div class="hour-swatch" style="background: #2d6a8f;"></div>
-            <span>30+</span>
-        </div>
-    `;
-};
-
-// Initialize the app
-document.addEventListener('DOMContentLoaded', () => {
-    APP.fetchObservations();
-});
+start();

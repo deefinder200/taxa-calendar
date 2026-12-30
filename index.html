@@ -4,96 +4,79 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Observation Calendar</title>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&display=swap">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div class="app-container">
-        <header class="app-header">
-            <div class="header-top">
-                <button class="year-nav-btn" id="prevYearBtn">‹ <span id="prevYear"></span></button>
-                <h1 id="currentYear" class="year-display">2026</h1>
-                <button class="year-nav-btn" id="nextYearBtn"><span id="nextYear"></span> ›</button>
+    <header class="app-header" id="header">
+        <!-- On the first visit this form is shown in the welcome dialog instead -->
+        <form class="settings" id="settings" autocomplete="off" novalidate>
+            <label class="field">
+                <span>Username:</span>
+                <input type="text" id="username" placeholder="iNaturalist username" autocapitalize="none" spellcheck="false">
+            </label>
+            <div class="field">
+                <label for="taxa">Taxa:</label>
+                <input type="text" id="taxa" placeholder="Search taxa..." role="combobox" aria-autocomplete="list" aria-controls="taxaOptions" aria-expanded="false">
+                <ul class="taxa-options" id="taxaOptions" role="listbox" aria-label="Taxa" hidden></ul>
             </div>
-            <div class="header-controls">
-                <div class="control-group">
-                    <label for="usernameInput">Username:</label>
-                    <input type="text" id="usernameInput" class="header-input" value="deefinder200" placeholder="iNaturalist username">
-                </div>
-                <div class="control-group">
-                    <label for="taxaInput">Taxa:</label>
-                    <div class="taxa-input-wrapper">
-                        <input type="text" id="taxaInput" class="header-input" placeholder="Search taxa...">
-                        <input type="hidden" id="taxaId" value="144351">
-                        <div class="taxa-autocomplete" id="taxaAutocomplete"></div>
-                    </div>
-                </div>
-            </div>
-        </header>
+            <button type="submit" class="submit">Show my calendar</button>
+            <p class="message" id="message" role="alert"></p>
+        </form>
+    </header>
 
-        <main class="calendar-container" id="calendarGrid"></main>
-
-        <footer class="app-footer">
-            <div class="legend">
-                <div class="legend-item">
-                    <div class="legend-swatch swatch-0"></div>
-                    <span>0</span>
-                </div>
-                <div class="legend-item">
-                    <div class="legend-swatch swatch-1"></div>
-                    <span>1-4</span>
-                </div>
-                <div class="legend-item">
-                    <div class="legend-swatch swatch-2"></div>
-                    <span>5-9</span>
-                </div>
-                <div class="legend-item">
-                    <div class="legend-swatch swatch-3"></div>
-                    <span>10-19</span>
-                </div>
-                <div class="legend-item">
-                    <div class="legend-swatch swatch-4"></div>
-                    <span>20-29</span>
-                </div>
-                <div class="legend-item">
-                    <div class="legend-swatch swatch-5"></div>
-                    <span>30+</span>
-                </div>
-            </div>
-        </footer>
-    </div>
-
-    <div class="tooltip" id="tooltip"></div>
-
-    <div id="loadingModal" class="modal">
-        <div class="modal-overlay"></div>
-        <div class="modal-content loading-content">
-            <div class="loading-spinner"></div>
-            <p>Loading... please wait.</p>
+    <details class="tab" id="instructions">
+        <summary>Instructions</summary>
+        <div>
+            <p>This calendar shows how many iNaturalist observations a person has for each day.</p>
+            <ul>
+                <li><strong>Pick a person and a taxa:</strong> Type a username, or search for a taxa and choose one from the list. This browser remembers both for next time.</li>
+                <li><strong>See a day:</strong> Click a colored date to see its observations by hour.</li>
+                <li><strong>Change the year:</strong> Click the years above the calendar.</li>
+            </ul>
+            <p><strong>URL options</strong><br>Add these to the end of the page's address to open or share a certain calendar. Start with <code>#</code> and join several with <code>&amp;</code>.</p>
+            <ul>
+                <li><code>username=yourname</code><br>Whose observations to show</li>
+                <li><code>taxa=life</code><br>A name, or a taxa's number on iNaturalist. A number is best if several share a name.</li>
+                <li><code>year=2025</code><br>The year to start on</li>
+            </ul>
+            <p>Example: <code>#username=yourname&amp;taxa=life&amp;year=2025</code></p>
+            <p id="linkText" hidden>Link to the calendar on screen:<br><a id="link"></a></p>
         </div>
-    </div>
+    </details>
 
-    <div id="dayViewModal" class="modal">
-        <div class="modal-overlay" id="modalOverlay"></div>
-        <div class="modal-content">
-            <button class="modal-close" id="closeModal">&times;</button>
-            <h2 id="dayViewTitle"></h2>
-            <div class="day-view-content">
-                <div class="circle-chart-wrapper">
-                    <svg id="circleChart" class="circle-chart" viewBox="0 0 280 280"></svg>
-                    <div class="circle-center">
-                        <div id="totalCount" class="total-count">0</div>
-                    </div>
-                </div>
-                <div class="hour-labels">
-                    <div class="label label-noon">12pm</div>
-                    <div class="label label-6pm">6pm</div>
-                    <div class="label label-midnight">12am</div>
-                    <div class="label label-6am">6am</div>
-                </div>
-            </div>
-            <div class="hour-legend" id="hourLegend"></div>
+    <main class="sheet">
+        <nav class="years" aria-label="Year">
+            <button type="button" id="previousYear"></button>
+            <h1 id="year"></h1>
+            <button type="button" id="nextYear"></button>
+        </nav>
+        <div class="calendar" id="calendar"></div>
+        <div class="legend calendar-legend" id="calendarLegend"></div>
+    </main>
+
+    <dialog class="welcome" id="welcome">
+        <h2>Welcome!</h2>
+        <p>Enter your iNaturalist username and choose a taxa to see your observations on a calendar. This browser will remember both.</p>
+    </dialog>
+
+    <dialog class="day-view" id="dayView" aria-labelledby="dayTitle">
+        <div class="day-view-content">
+            <button type="button" class="close" id="closeDay" aria-label="Close">&times;</button>
+            <h2 id="dayTitle"></h2>
+            <svg class="ring" id="ring" viewBox="0 0 504 368" role="img"></svg>
+            <p class="no-time" id="noTime"></p>
+            <div class="legend ring-legend" id="ringLegend"></div>
         </div>
-    </div>
+    </dialog>
+
+    <dialog class="loading" id="loading">
+        <p>Loading... please wait.</p>
+        <p class="loading-count" id="loadingCount"></p>
+    </dialog>
+
+    <div class="tooltip" id="tooltip" popover="manual"></div>
 
     <script src="app.js"></script>
 </body>
