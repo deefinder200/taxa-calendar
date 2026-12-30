@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Observation Calendar</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app-container">
+        <header class="app-header">
+            <div class="header-top">
+                <button class="year-nav-btn" id="prevYearBtn">‹ <span id="prevYear"></span></button>
+                <h1 id="currentYear" class="year-display">2026</h1>
+                <button class="year-nav-btn" id="nextYearBtn"><span id="nextYear"></span> ›</button>
+            </div>
+            <div class="header-controls">
+                <div class="control-group">
+                    <label for="usernameInput">Username:</label>
+                    <input type="text" id="usernameInput" class="header-input" value="deefinder200" placeholder="iNaturalist username">
+                </div>
+                <div class="control-group">
+                    <label for="taxaInput">Taxa:</label>
+                    <div class="taxa-input-wrapper">
+                        <input type="text" id="taxaInput" class="header-input" placeholder="Search taxa...">
+                        <input type="hidden" id="taxaId" value="144351">
+                        <div class="taxa-autocomplete" id="taxaAutocomplete"></div>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <main class="calendar-container" id="calendarGrid"></main>
+
+        <footer class="app-footer">
+            <div class="legend">
+                <div class="legend-item">
+                    <div class="legend-swatch swatch-0"></div>
+                    <span>0</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch swatch-1"></div>
+                    <span>1-4</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch swatch-2"></div>
+                    <span>5-9</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch swatch-3"></div>
+                    <span>10-19</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch swatch-4"></div>
+                    <span>20-29</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch swatch-5"></div>
+                    <span>30+</span>
+                </div>
+            </div>
+        </footer>
+    </div>
+
+    <div class="tooltip" id="tooltip"></div>
+
+    <div id="loadingModal" class="modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content loading-content">
+            <div class="loading-spinner"></div>
+            <p>Loading... please wait.</p>
+        </div>
+    </div>
+
+    <div id="dayViewModal" class="modal">
+        <div class="modal-overlay" id="modalOverlay"></div>
+        <div class="modal-content">
+            <button class="modal-close" id="closeModal">&times;</button>
+            <h2 id="dayViewTitle"></h2>
+            <div class="day-view-content">
+                <div class="circle-chart-wrapper">
+                    <svg id="circleChart" class="circle-chart" viewBox="0 0 280 280"></svg>
+                    <div class="circle-center">
+                        <div id="totalCount" class="total-count">0</div>
+                    </div>
+                </div>
+                <div class="hour-labels">
+                    <div class="label label-noon">12pm</div>
+                    <div class="label label-6pm">6pm</div>
+                    <div class="label label-midnight">12am</div>
+                    <div class="label label-6am">6am</div>
+                </div>
+            </div>
+            <div class="hour-legend" id="hourLegend"></div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

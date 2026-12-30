@@ -1,0 +1,487 @@
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+    background: #f5f5f5;
+    color: #333;
+}
+
+.app-container {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    max-height: 100vh;
+}
+
+.app-header {
+    background: white;
+    padding: 12px 16px;
+    border-bottom: 1px solid #e0e0e0;
+    flex-shrink: 0;
+    overflow: visible;
+    position: relative;
+    z-index: 1001;
+}
+
+.header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.year-nav-btn {
+    background: none;
+    border: none;
+    font-size: 18px;
+    color: #4a8cb0;
+    cursor: pointer;
+    padding: 2px 6px;
+    font-weight: 500;
+}
+
+.year-nav-btn:hover {
+    color: #2d6a8f;
+}
+
+.year-display {
+    font-size: 24px;
+    font-weight: 700;
+    color: #333;
+    margin: 0;
+}
+
+.header-controls {
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
+    flex-wrap: wrap;
+}
+
+.control-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.control-group label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #666;
+}
+
+.header-input {
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    padding: 6px 10px;
+    font-size: 13px;
+    background: white;
+    color: #333;
+    min-width: 120px;
+}
+
+.header-input:focus {
+    outline: none;
+    border-color: #4a8cb0;
+    box-shadow: 0 0 0 2px rgba(74, 140, 176, 0.2);
+}
+
+.taxa-input-wrapper {
+    position: relative;
+}
+
+.taxa-autocomplete {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    background: white;
+    border: 1px solid #ccc;
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    max-height: 200px;
+    overflow-y: auto;
+    display: none;
+    z-index: 10000;
+}
+
+.taxa-autocomplete.show {
+    display: block;
+}
+
+.taxa-item {
+    padding: 8px 10px;
+    cursor: pointer;
+    font-size: 13px;
+    border-bottom: 1px solid #f0f0f0;
+}
+
+.taxa-item:last-child {
+    border-bottom: none;
+}
+
+.taxa-item:hover {
+    background: #f5f5f5;
+}
+
+
+
+.calendar-container {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 4px;
+    padding: 8px;
+    overflow-y: auto;
+    flex: 1;
+    background: white;
+}
+
+.month-card {
+    background: white;
+    border: 1px solid #e0e0e0;
+    border-radius: 3px;
+    padding: 4px;
+    font-size: 10px;
+}
+
+.month-header {
+    font-weight: 700;
+    text-align: center;
+    margin-bottom: 3px;
+    color: #333;
+    font-size: 10px;
+}
+
+.weekday-row {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 0px;
+    margin-bottom: 1px;
+}
+
+.weekday {
+    text-align: center;
+    color: #999;
+    font-weight: 500;
+    padding: 1px 0;
+    font-size: 8px;
+}
+
+.date-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 0px;
+}
+
+.date-cell {
+    aspect-ratio: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 2px;
+    cursor: pointer;
+    font-weight: 500;
+    font-size: 8px;
+    transition: transform 0.15s ease;
+    min-height: 16px;
+}
+
+.date-cell:hover {
+    transform: scale(1.1);
+}
+
+.date-cell.other-month {
+    color: #ccc;
+    cursor: default;
+}
+
+.date-cell.other-month:hover {
+    transform: none;
+}
+
+/* Color intensity levels */
+.swatch-0,
+.date-cell.intensity-0 {
+    color: #999;
+    background: transparent;
+}
+
+.swatch-1,
+.date-cell.intensity-1 {
+    color: #4a8cb0;
+    background: #d4e9f0;
+}
+
+.swatch-2,
+.date-cell.intensity-2 {
+    color: #4a8cb0;
+    background: #b3d9e8;
+}
+
+.swatch-3,
+.date-cell.intensity-3 {
+    color: white;
+    background: #7db5d0;
+}
+
+.swatch-4,
+.date-cell.intensity-4 {
+    color: white;
+    background: #4a8cb0;
+}
+
+.swatch-5,
+.date-cell.intensity-5 {
+    color: white;
+    background: #2d6a8f;
+}
+
+.app-footer {
+    background: white;
+    border-top: 1px solid #e0e0e0;
+    padding: 6px 12px;
+    flex-shrink: 0;
+}
+
+.legend {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.legend-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+}
+
+.legend-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    border: 1px solid #ddd;
+}
+
+.tooltip {
+    position: fixed;
+    background: rgba(0, 0, 0, 0.8);
+    color: white;
+    padding: 8px 12px;
+    border-radius: 4px;
+    font-size: 12px;
+    pointer-events: none;
+    z-index: 3100;
+    white-space: nowrap;
+    display: none;
+}
+
+.tooltip.show {
+    display: block;
+}
+
+.modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    display: none;
+    z-index: 2000;
+}
+
+.modal-overlay {
+    cursor: pointer;
+}
+
+.modal.show {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.modal-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.5);
+}
+
+.modal-content {
+    position: relative;
+    background: white;
+    border-radius: 8px;
+    padding: 24px;
+    max-width: 600px;
+    max-height: 90vh;
+    overflow-y: auto;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+}
+
+.modal-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #999;
+    cursor: pointer;
+    padding: 4px 8px;
+}
+
+.modal-close:hover {
+    color: #333;
+}
+
+.loading-content {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 300px;
+    padding: 40px;
+    padding-top: 80px;
+    padding-bottom: 60px;
+}
+
+.loading-spinner {
+    width: 50px;
+    height: 50px;
+    border: 4px solid #e0e0e0;
+    border-top: 4px solid #4a8cb0;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+    margin-bottom: 20px;
+}
+
+@keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+.loading-content p {
+    font-size: 16px;
+    color: #333;
+    margin: 0;
+}
+
+#dayViewTitle {
+    text-align: center;
+    margin-bottom: 20px;
+    color: #333;
+    font-size: 18px;
+}
+
+.day-view-content {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    margin-bottom: 20px;
+}
+
+.circle-chart-wrapper {
+    position: relative;
+    width: 280px;
+    height: 280px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.circle-chart {
+    width: 100%;
+    height: 100%;
+    pointer-events: auto;
+}
+
+.circle-center {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 80px;
+    height: 80px;
+    background: white;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10;
+}
+
+.total-count {
+    font-size: 32px;
+    font-weight: 700;
+    color: #333;
+}
+
+.hour-labels {
+    position: absolute;
+    width: 280px;
+    height: 280px;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+}
+
+.label {
+    position: absolute;
+    font-size: 12px;
+    font-weight: 500;
+    color: #666;
+}
+
+.label-noon {
+    top: -10px;
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+.label-6pm {
+    right: -15px;
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+.label-midnight {
+    bottom: -10px;
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+.label-6am {
+    left: -15px;
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+.hour-legend {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    padding-top: 16px;
+    border-top: 1px solid #e0e0e0;
+}
+
+.hour-legend-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.hour-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    border: 1px solid #ddd;
+}
